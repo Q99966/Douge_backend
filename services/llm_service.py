@@ -19,14 +19,22 @@ class LLMService:
         text = re.sub(r'[\U00010000-\U0010ffff]', '', text)
         return text.strip()
 
-    async def ask_stream(self, prompt: str):
+    async def ask_stream(self, prompt: str, history: list = None):
         try:
+            messages = [
+                {"role": "system", "content": "你是一个友好的AI助手豆哥。请用简洁、亲切的语言回答用户。严禁使用Emoji表情。"}
+            ]
+            
+            # Add history if available
+            if history:
+                messages.extend(history)
+            
+            # Add current message
+            messages.append({"role": "user", "content": prompt})
+
             response = await self.client.chat.completions.create(
                 model=self.model,
-                messages=[
-                    {"role": "system", "content": "你是一个友好的AI助手豆哥。请用简洁、亲切的语言回答用户。严禁使用Emoji表情。"},
-                    {"role": "user", "content": prompt}
-                ],
+                messages=messages,
                 stream=True,
                 max_tokens=512
             )

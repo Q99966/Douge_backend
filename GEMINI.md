@@ -9,28 +9,77 @@
 * **读权限（严格只读）：** 对于 `resource/` 文件夹（包含中台参考代码），以及 `mobileapp/` 和 `doc/mobileAPI/` 文件夹，你仅拥有读取权限，**绝对禁止**修改或删除其中的任何文件。
 
 # 技术栈选型
-* **开发语言：** Python 3.11
-* **核心框架：** FastAPI
-* **服务器：** Uvicorn
-* **通信协议：** RESTful API (常规请求) + WebSockets (打字机流式输出)
+* **开发语言**：Python 3.11
+* **核心框架**：FastAPI
+* **异步驱动**：Uvicorn + asyncio
+* **模型调用**：OpenAI SDK (对接阿里云 DashScope)
+* **通信协议**：HTTP REST (用于基础请求) + WebSockets (用于低延迟流式回话)
 
 # 环境依赖
 * 开发前，请确保在终端使用 `conda activate xiaozhi_env` 激活对应的 Python 虚拟环境。
-
-# 代码复用指南
-* **核心资产提取：** 在编写底层的路由分发、WebSocket 长连接管理以及流式输出逻辑时，请直接参考并精简以下路径中的成熟代码：`resource/语音助手后台/`。目前只需剥离出最基础的文本交互链路，暂不引入语音解析逻辑。
+* 核心环境变量存储在 `backendApp/.env` (API Key, Project Name等)。
 
 # 核心开发与协作规范
-1. **API 文档驱动开发（最优先级）：**
-   * 你的代码是后端的最终实现。每当你在 FastAPI 中新建或修改了一个路由（Router），**必须**同步在 `doc/backerdAPI/` 目录中输出一份结构化的接口文档（包含路径、Method、请求体、响应体的 JSON 示例）。
-   * 开发前，请先读取 `doc/mobileAPI/` 目录，查看移动端提交的接口需求和字段期望，尽量以此为基础进行开发，确保前后端字段对齐。
-2. **异步优先与数据校验：**
-   * 服务端涉及高并发的流式输出，所有的网络请求、模型调用必须严格遵循 `async/await` 异步非阻塞模式。
-   * 强制使用 Pydantic 定义前后端交互的 Schema 数据模型。
-3. **项目结构：**
-   * 保持代码整洁，将路由 (`routers`)、模型定义 (`schemas`/`models`) 和核心业务逻辑 (`services`) 分开存放于 `backendApp/` 内部。
+1. **API 文档驱动开发（最优先级）**：
+   * 接口定义必须同步更新至 `doc/backerdAPI/`。
+   * 必须与 `doc/mobileAPI/` 保持字段对齐。
+2. **流式输出优化**：
+   * 所有对话接口必须实现标点符号切割和 Buffer 机制，确保首字节延迟 (TTFB) 极低且输出平滑。
+3. **项目结构**：
+   * `main.py`: 入口文件。
+   * `routers/`: 路由定义。
+   * `services/`: 业务逻辑 (LLM 处理等)。
+   * `schemas/`: Pydantic 数据模型。
+   * `core/`: 核心配置 (config.py)。
+   * `test/`: 自动化测试脚本。
 
-# 当前任务清单 (Phase 1)
-* 搭建基础的 FastAPI 异步工程结构。
-* 从 `resource/语音助手后台/` 中提取 WebSocket 和文本交互的核心代码并完成精简。
-* 测试跑通第一个对话接口，并将其规范文档输出到 `doc/backerdAPI/`。
+# 任务进度清单
+
+### Phase 1: 基础构建与流式对话 (已完成 ✅)
+* [x] 搭建基础 FastAPI 异步工程结构。
+* [x] 实现 WebSocket 流式对话，支持首句加速 (TTFB 优化)。
+* [x] 实现 HTTP REST 对话接口作为备份。
+* [x] 完成 API 契约对齐并输出文档。
+* [x] 编写自动化测试脚本 `test_chat.py`。
+### Phase 2: 上下文记忆与会话管理 (已完成 ✅)
+* [x] 设计并实现 PostgreSQL 异步存储方案。
+* [x] 实现基于 `session_id` 的历史记录自动加载。
+* [x] 优化 LLM 调用逻辑，支持 Context 注入。
+* [x] 验证 WebSocket 状态下的数据库连接生命周期。
+
+### Phase 3: 多用户支持与认证 (已完成 ✅)
+* [x] 设计 `users` 表结构，支持用户名/密码登录。
+* [x] 重构 `chat_messages` 表，增加 `user_id` 关联。
+* [x] 实现 JWT 认证或简单的 Session 认证。
+* [x] 提供登录接口，预置 `admain` 管理员账号。
+* [x] 确保对话历史按用户隔离。
+
+# 核心开发与协作规范
+1. **API 文档驱动开发**：所有接口变更必须同步至 `doc/backerdAPI/`，字段需与移动端对齐。
+2. **上下文深度**：默认加载最近 10 条消息作为上下文。
+3. **环境隔离**：确保在 `xiaozhi_env` 下运行，且数据库连接指向 `:5433` 映射端口。
+
+# 数据库配置
+* **数据库类型**：PostgreSQL 15+
+* **URL**：`jdbc:postgresql://localhost:5433/douge_db` (客户端连接用)
+* **数据库名**：`douge_db`
+* **用户名**：`postgres`
+* **密码**：`123456`
+* **连接方式**：SQLAlchemy (Async) + asyncpg
+* **连接字符串**：`postgresql+asyncpg://postgres:123456@localhost:5433/douge_db`
+
+# 核心表结构
+* **users**:
+    * `id`: Serial (PK)
+    * `username`: String (Unique)
+    * `password_hash`: String
+    * `created_at`: Timestamp
+* **chat_messages**:
+    * `id`: Serial (PK)
+    * `user_id`: Integer (FK to users.id)
+    * `session_id`: String (Indexed)
+    * `role`: String - 'user' or 'assistant'
+    * `content`: Text
+    * `created_at`: Timestamp
+
+

@@ -1,5 +1,5 @@
 from fastapi import FastAPI
-from backendApp.routers import chat
+from backendApp.routers import chat, auth
 from backendApp.core.config import settings
 
 app = FastAPI(
@@ -7,8 +7,9 @@ app = FastAPI(
     version=settings.VERSION
 )
 
-# Include routers without global prefix to match mobile requirements specifically
-app.include_router(chat.router, tags=["chat"])
+# Include routers
+app.include_router(auth.router, prefix=settings.API_V1_STR)
+app.include_router(chat.router) # Chat routes are usually top-level or custom prefixed in this project
 
 @app.get("/")
 async def root():

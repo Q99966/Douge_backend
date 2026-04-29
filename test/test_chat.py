@@ -25,7 +25,7 @@ class TestChatAPI(unittest.TestCase):
     def test_ws_chat_schema(self):
         # Updated path to /ws/chat
         with self.client.websocket_connect("/ws/chat") as websocket:
-            websocket.send_text('{"type": "message", "content": "hello"}')
+            websocket.send_text('{"type": "message", "content": "hello", "session_id": "test-ws-session"}')
             data = websocket.receive_json()
             # It should return a chunk
             self.assertEqual(data["type"], "chunk")

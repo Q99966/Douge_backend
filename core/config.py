@@ -10,6 +10,12 @@ class Settings(BaseSettings):
     DASHSCOPE_API_KEY: str
     LLM_MODEL_NAME: str = "qwen-plus"
     API_SECRET_TOKEN: str = "douge-secret"
+    DATABASE_URL: str = "postgresql+asyncpg://postgres:123456@localhost:5433/douge_db"
+
+    # JWT Authentication
+    JWT_SECRET_KEY: str = "douge-super-secret-key-change-it-in-production"
+    ALGORITHM: str = "HS256"
+    ACCESS_TOKEN_EXPIRE_MINUTES: int = 60 * 24  # 24 hours
 
     # Get the directory where this file is located (backendApp/core)
     # Then go up one level to backendApp/
