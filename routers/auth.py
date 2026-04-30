@@ -7,7 +7,7 @@ from backendApp.core.database import get_db
 from backendApp.core.config import settings
 from backendApp.core.auth import verify_password, create_access_token, get_current_user, get_password_hash
 from backendApp.models.user import User
-from backendApp.schemas.user import Token, UserResponse, UserCreate
+from backendApp.schemas.user import Token, UserResponse, UserCreate, UserUpdate
 
 router = APIRouter(prefix="/auth", tags=["auth"])
 
@@ -24,7 +24,8 @@ async def register_user(user_in: UserCreate, db: AsyncSession = Depends(get_db))
     # Create new user
     new_user = User(
         username=user_in.username,
-        password_hash=get_password_hash(user_in.password)
+        password_hash=get_password_hash(user_in.password),
+        voice_id="zhixia" # Default voice
     )
     db.add(new_user)
     await db.commit()
@@ -50,8 +51,24 @@ async def login_for_access_token(
     access_token = create_access_token(
         data={"sub": user.username}, expires_delta=access_token_expires
     )
-    return {"access_token": access_token, "token_type": "bearer"}
+    return {
+        "access_token": access_token, 
+        "token_type": "bearer",
+        "username": user.username
+    }
 
 @router.get("/me", response_model=UserResponse)
 async def read_users_me(current_user: User = Depends(get_current_user)):
+    return current_user
+
+@router.patch("/me", response_model=UserResponse)
+async def update_users_me(
+    user_update: UserUpdate,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db)
+):
+    current_user.voice_id = user_update.voice_id
+    db.add(current_user)
+    await db.commit()
+    await db.refresh(current_user)
     return current_user

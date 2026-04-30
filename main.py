@@ -1,5 +1,5 @@
 from fastapi import FastAPI
-from backendApp.routers import chat, auth
+from backendApp.routers import chat, auth, audio
 from backendApp.core.config import settings
 
 app = FastAPI(
@@ -9,6 +9,7 @@ app = FastAPI(
 
 # Include routers
 app.include_router(auth.router, prefix=settings.API_V1_STR)
+app.include_router(audio.router)
 app.include_router(chat.router) # Chat routes are usually top-level or custom prefixed in this project
 
 @app.get("/")

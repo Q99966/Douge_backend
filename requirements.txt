@@ -11,3 +11,5 @@ greenlet
 passlib[bcrypt]
 python-jose[cryptography]
 python-multipart
+dashscope
+certifi

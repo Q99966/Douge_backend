@@ -21,6 +21,10 @@ class WSChatChunk(BaseModel):
     content: str
     is_final: bool = False
 
+class WSAudioChunk(BaseModel):
+    type: Literal["audio_chunk"] = "audio_chunk"
+    data: str # Base64 encoded audio data
+
 # Session Schemas
 class SessionInfo(BaseModel):
     session_id: str

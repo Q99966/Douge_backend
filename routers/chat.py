@@ -1,11 +1,14 @@
 import json
+import base64
+import asyncio
 from typing import List
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect, Depends, HTTPException, status
 from sqlalchemy.ext.asyncio import AsyncSession
 from backendApp.core.database import get_db, async_session
 from backendApp.services.llm_service import LLMService
+from backendApp.services.tts_service import TTSService
 from backendApp.services.chat_history_service import ChatHistoryService
-from backendApp.schemas.chat import ChatRequest, ChatResponse, WSChatMessage, WSChatChunk, SessionInfo, SessionMessage
+from backendApp.schemas.chat import ChatRequest, ChatResponse, WSChatMessage, WSChatChunk, WSAudioChunk, SessionInfo, SessionMessage
 from backendApp.core.auth import get_current_user
 from backendApp.models.user import User
 from datetime import datetime
@@ -14,6 +17,7 @@ from backendApp.core.config import settings
 
 router = APIRouter()
 llm_service = LLMService()
+tts_service = TTSService()
 
 async def get_token_from_ws(websocket: WebSocket):
     token = websocket.query_params.get("token")
@@ -67,11 +71,32 @@ async def websocket_chat(websocket: WebSocket, db: AsyncSession = Depends(get_db
                     await ChatHistoryService.save_message(db, user.id, session_id, "user", ws_message.content)
                 
                 full_reply = ""
+                
+                async def process_tts(text_chunk):
+                    async for audio_bytes in tts_service.synthesize_stream(text_chunk, user.voice_id):
+                        if audio_bytes:
+                            encoded_audio = base64.b64encode(audio_bytes).decode("utf-8")
+                            audio_resp = WSAudioChunk(data=encoded_audio)
+                            try:
+                                await websocket.send_text(audio_resp.model_dump_json())
+                            except Exception:
+                                break
+
+                # Stream LLM response
+                tts_tasks = []
                 async for chunk in llm_service.ask_stream(ws_message.content, history=history):
                     full_reply += chunk
                     resp = WSChatChunk(content=chunk, is_final=False)
                     await websocket.send_text(resp.model_dump_json())
+                    
+                    # Trigger TTS for this chunk concurrently
+                    if chunk.strip():
+                        tts_tasks.append(asyncio.create_task(process_tts(chunk)))
                 
+                # Wait for all TTS tasks to finish before sending final chunk
+                if tts_tasks:
+                    await asyncio.gather(*tts_tasks)
+
                 # 3. Save assistant reply
                 if session_id:
                     await ChatHistoryService.save_message(db, user.id, session_id, "assistant", full_reply)
