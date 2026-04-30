@@ -47,12 +47,11 @@
 * [x] 优化 LLM 调用逻辑，支持 Context 注入。
 * [x] 验证 WebSocket 状态下的数据库连接生命周期。
 
-### Phase 3: 多用户支持与认证 (已完成 ✅)
-* [x] 设计 `users` 表结构，支持用户名/密码登录。
-* [x] 重构 `chat_messages` 表，增加 `user_id` 关联。
-* [x] 实现基于 JWT 的身份认证系统。
-* [x] 提供注册 (/register) 与登录 (/login) 接口。
-* [x] 预置 `admain` 管理员账号，实现对话历史按用户隔离。
+### Phase 4: Audio Integration (已完成 ✅)
+* [x] 在 `users` 表中增加 `voice_id` 配置并暴露更新接口。
+* [x] 集成阿里云 DashScope ASR 引擎实现语音转写。
+* [x] 集成阿里云 DashScope TTS 引擎实现动态音色合成预览。
+* [x] 重构 WebSocket 会话，实现在生成文本的同时并发进行流式语音合成推送。
 
 # 核心开发与协作规范
 1. **认证机制**：
