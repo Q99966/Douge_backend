@@ -1,10 +1,11 @@
 import json
+from typing import List
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect, Depends, HTTPException, status
 from sqlalchemy.ext.asyncio import AsyncSession
 from backendApp.core.database import get_db, async_session
 from backendApp.services.llm_service import LLMService
 from backendApp.services.chat_history_service import ChatHistoryService
-from backendApp.schemas.chat import ChatRequest, ChatResponse, WSChatMessage, WSChatChunk
+from backendApp.schemas.chat import ChatRequest, ChatResponse, WSChatMessage, WSChatChunk, SessionInfo, SessionMessage
 from backendApp.core.auth import get_current_user
 from backendApp.models.user import User
 from datetime import datetime
@@ -115,3 +116,20 @@ async def http_chat(
         reply=full_reply,
         timestamp=datetime.utcnow()
     )
+
+@router.get(f"{settings.API_V1_STR}/sessions", response_model=List[SessionInfo])
+async def get_sessions(
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user)
+):
+    """获取当前用户的所有会话列表"""
+    return await ChatHistoryService.get_all_sessions(db, current_user.id)
+
+@router.get(f"{settings.API_V1_STR}/sessions/{{session_id}}/messages", response_model=List[SessionMessage])
+async def get_session_messages(
+    session_id: str,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user)
+):
+    """获取指定会话的历史消息"""
+    return await ChatHistoryService.get_messages_by_session_id(db, current_user.id, session_id)

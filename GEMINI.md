@@ -50,36 +50,29 @@
 ### Phase 3: 多用户支持与认证 (已完成 ✅)
 * [x] 设计 `users` 表结构，支持用户名/密码登录。
 * [x] 重构 `chat_messages` 表，增加 `user_id` 关联。
-* [x] 实现 JWT 认证或简单的 Session 认证。
-* [x] 提供登录接口，预置 `admain` 管理员账号。
-* [x] 确保对话历史按用户隔离。
+* [x] 实现基于 JWT 的身份认证系统。
+* [x] 提供注册 (/register) 与登录 (/login) 接口。
+* [x] 预置 `admain` 管理员账号，实现对话历史按用户隔离。
 
 # 核心开发与协作规范
-1. **API 文档驱动开发**：所有接口变更必须同步至 `doc/backerdAPI/`，字段需与移动端对齐。
-2. **上下文深度**：默认加载最近 10 条消息作为上下文。
-3. **环境隔离**：确保在 `xiaozhi_env` 下运行，且数据库连接指向 `:5433` 映射端口。
+1. **认证机制**：
+   * HTTP 请求：必须在 Header 中携带 `Authorization: Bearer <token>`。
+   * WebSocket 请求：必须在 URL 查询参数中携带 `token` 字段。
+2. **数据库隔离**：所有查询必须包含 `user_id` 过滤条件，严禁越权访问。
+3. **API 文档驱动**：变更需同步至 `doc/backerdAPI/`。
 
 # 数据库配置
-* **数据库类型**：PostgreSQL 15+
-* **URL**：`jdbc:postgresql://localhost:5433/douge_db` (客户端连接用)
-* **数据库名**：`douge_db`
-* **用户名**：`postgres`
-* **密码**：`123456`
-* **连接方式**：SQLAlchemy (Async) + asyncpg
+* **数据库名**：`douge_db` (PostgreSQL 15+)
 * **连接字符串**：`postgresql+asyncpg://postgres:123456@localhost:5433/douge_db`
+* **初始化命令**：`$env:PYTHONPATH="."; python backendApp/init_db.py` (注：该脚本会清空并重建表)
 
 # 核心表结构
-* **users**:
-    * `id`: Serial (PK)
-    * `username`: String (Unique)
-    * `password_hash`: String
-    * `created_at`: Timestamp
-* **chat_messages**:
-    * `id`: Serial (PK)
-    * `user_id`: Integer (FK to users.id)
-    * `session_id`: String (Indexed)
-    * `role`: String - 'user' or 'assistant'
-    * `content`: Text
-    * `created_at`: Timestamp
+* **users**: `id`, `username`, `password_hash`, `created_at`
+* **chat_messages**: `id`, `user_id` (FK), `session_id`, `role`, `content`, `created_at`
+
+# 运行与测试
+* **启动服务**：`$env:PYTHONPATH="."; python backendApp/main.py`
+* **Swagger文档**：`http://localhost:8000/docs`
+
 
 
