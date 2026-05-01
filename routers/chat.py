@@ -14,6 +14,7 @@ from backendApp.models.user import User
 from datetime import datetime
 from jose import jwt, JWTError
 from backendApp.core.config import settings
+from backendApp.core.logger import logger
 
 router = APIRouter()
 llm_service = LLMService()
@@ -36,6 +37,7 @@ async def websocket_chat(websocket: WebSocket, db: AsyncSession = Depends(get_db
         payload = jwt.decode(token, settings.JWT_SECRET_KEY, algorithms=[settings.ALGORITHM])
         username: str = payload.get("sub")
         if not username:
+            logger.warning("WebSocket connection failed: No username in payload")
             await websocket.close(code=status.WS_1008_POLICY_VIOLATION)
             return
         
@@ -44,24 +46,30 @@ async def websocket_chat(websocket: WebSocket, db: AsyncSession = Depends(get_db
         result = await db.execute(select(User).where(User.username == username))
         user = result.scalar_one_or_none()
         if not user:
+            logger.warning(f"WebSocket connection failed: User {username} not found")
             await websocket.close(code=status.WS_1008_POLICY_VIOLATION)
             return
 
-    except (JWTError, Exception):
+    except (JWTError, Exception) as e:
+        logger.error(f"WebSocket authentication error: {e}")
         await websocket.close(code=status.WS_1008_POLICY_VIOLATION)
         return
 
     await websocket.accept()
+    logger.info(f"WebSocket accepted for user: {username}")
+    
     try:
         while True:
             data = await websocket.receive_text()
             message_data = json.loads(data)
+            logger.debug(f"Received WS message: {message_data}")
             
             # Validate using schema
             ws_message = WSChatMessage(**message_data)
             
             if ws_message.content:
                 session_id = ws_message.session_id
+                logger.info(f"Processing message for session {session_id}: {ws_message.content[:50]}...")
                 
                 # 1. Fetch history (User isolation)
                 history = []
@@ -73,28 +81,52 @@ async def websocket_chat(websocket: WebSocket, db: AsyncSession = Depends(get_db
                 full_reply = ""
                 
                 async def process_tts(text_chunk):
+                    logger.debug(f"Starting TTS for chunk: {text_chunk}")
+                    count = 0
                     async for audio_bytes in tts_service.synthesize_stream(text_chunk, user.voice_id):
                         if audio_bytes:
+                            count += 1
                             encoded_audio = base64.b64encode(audio_bytes).decode("utf-8")
                             audio_resp = WSAudioChunk(data=encoded_audio)
                             try:
                                 await websocket.send_text(audio_resp.model_dump_json())
-                            except Exception:
+                                logger.debug(f"Sent audio_chunk {count} ({len(audio_bytes)} bytes) for text: {text_chunk[:20]}...")
+                            except Exception as e:
+                                logger.error(f"Error sending audio chunk: {e}")
                                 break
+                    logger.info(f"TTS complete for chunk: {text_chunk[:20]}... Total chunks sent: {count}")
 
                 # Stream LLM response
                 tts_tasks = []
+                sentence_buffer = ""
+                punctuations = {"。", "！", "？", ".", "!", "?", "\n"}
+                
+                logger.info("Starting LLM stream...")
                 async for chunk in llm_service.ask_stream(ws_message.content, history=history):
                     full_reply += chunk
+                    # Send text chunk to client immediately for "typing" effect
                     resp = WSChatChunk(content=chunk, is_final=False)
                     await websocket.send_text(resp.model_dump_json())
                     
-                    # Trigger TTS for this chunk concurrently
-                    if chunk.strip():
-                        tts_tasks.append(asyncio.create_task(process_tts(chunk)))
+                    # Buffer for TTS
+                    sentence_buffer += chunk
+                    
+                    # If we hit a punctuation or buffer is long enough, trigger TTS
+                    if any(p in chunk for p in punctuations) or len(sentence_buffer) > 30:
+                        if sentence_buffer.strip():
+                            text_to_synthesize = sentence_buffer
+                            sentence_buffer = ""
+                            logger.info(f"Triggering TTS for sentence: {text_to_synthesize}")
+                            tts_tasks.append(asyncio.create_task(process_tts(text_to_synthesize)))
+                
+                # Synthesize any remaining text
+                if sentence_buffer.strip():
+                    logger.info(f"Triggering TTS for final sentence: {sentence_buffer}")
+                    tts_tasks.append(asyncio.create_task(process_tts(sentence_buffer)))
                 
                 # Wait for all TTS tasks to finish before sending final chunk
                 if tts_tasks:
+                    logger.info(f"Waiting for {len(tts_tasks)} TTS tasks to complete...")
                     await asyncio.gather(*tts_tasks)
 
                 # 3. Save assistant reply
@@ -104,6 +136,7 @@ async def websocket_chat(websocket: WebSocket, db: AsyncSession = Depends(get_db
                 # Send final chunk
                 final_resp = WSChatChunk(content="", is_final=True)
                 await websocket.send_text(final_resp.model_dump_json())
+                logger.info(f"Full reply sent for session {session_id}")
                 
     except WebSocketDisconnect:
         pass

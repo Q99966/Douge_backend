@@ -1,6 +1,7 @@
 import re
 from openai import AsyncOpenAI
 from backendApp.core.config import settings
+from backendApp.core.logger import logger
 import httpx
 
 class LLMService:
@@ -21,6 +22,7 @@ class LLMService:
 
     async def ask_stream(self, prompt: str, history: list = None):
         try:
+            logger.info(f"LLM requesting stream with model {self.model} for prompt: {prompt[:30]}...")
             messages = [
                 {"role": "system", "content": "你是一个友好的AI助手豆哥。请用简洁、亲切的语言回答用户。严禁使用Emoji表情。"}
             ]
@@ -41,6 +43,7 @@ class LLMService:
             
             buffer = ""
             is_first_chunk = True
+            chunk_count = 0
             # 定义首句标点，遇到这些符号立即推送，减少首包延迟
             punctuations = {"，", "。", "！", "？", ",", ".", "!", "?", "\n"}
             
@@ -48,6 +51,7 @@ class LLMService:
                 if chunk.choices and chunk.choices[0].delta.content:
                     content = chunk.choices[0].delta.content
                     buffer += content
+                    chunk_count += 1
                     
                     # 如果是第一句话，或者buffer累积到一定长度，寻找标点进行切割推送
                     if is_first_chunk:
@@ -66,7 +70,8 @@ class LLMService:
             # 推送剩余内容
             if buffer:
                 yield buffer
+            logger.info(f"LLM stream complete. Total chunks received: {chunk_count}")
 
         except Exception as e:
-            print(f"LLM Request Error: {e}")
+            logger.error(f"LLM Request Error: {e}")
             yield "对不起，我现在有点忙，请稍后再试。"

@@ -1,4 +1,4 @@
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, AliasChoices
 from datetime import datetime
 from typing import Optional, List, Literal
 
@@ -9,6 +9,10 @@ class ChatRequest(BaseModel):
 class ChatResponse(BaseModel):
     reply: str
     timestamp: datetime = Field(default_factory=datetime.utcnow)
+
+# Audio Schemas
+class SynthesizeRequest(BaseModel):
+    voice_id: str = Field(validation_alias=AliasChoices('voice_id', 'voiceId'))
 
 # WebSocket Message Schemas
 class WSChatMessage(BaseModel):

@@ -1,6 +1,10 @@
 import os
 from functools import lru_cache
 from pydantic_settings import BaseSettings, SettingsConfigDict
+import certifi
+
+# Apply SSL fix globally for DashScope and other services
+os.environ['SSL_CERT_FILE'] = certifi.where()
 
 class Settings(BaseSettings):
     PROJECT_NAME: str = "Douge AI Assistant"
