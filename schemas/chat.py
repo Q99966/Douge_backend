@@ -19,8 +19,7 @@ class WSChatMessage(BaseModel):
     type: Literal["message"] = "message"
     content: str
     session_id: Optional[str] = None
-    use_tts: bool = True
-
+    use_tts: bool = Field(default=True, validation_alias=AliasChoices('use_tts', 'useTTS'))
 class WSChatChunk(BaseModel):
     type: Literal["chunk"] = "chunk"
     content: str
@@ -29,6 +28,10 @@ class WSChatChunk(BaseModel):
 class WSAudioChunk(BaseModel):
     type: Literal["audio_chunk"] = "audio_chunk"
     data: str # Base64 encoded audio data
+
+class WSCtrlMessage(BaseModel):
+    type: Literal["control"] = "control"
+    command: str # e.g., "stop"
 
 # Session Schemas
 class SessionInfo(BaseModel):

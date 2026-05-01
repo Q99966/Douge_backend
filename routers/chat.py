@@ -41,7 +41,6 @@ async def websocket_chat(websocket: WebSocket, db: AsyncSession = Depends(get_db
             await websocket.close(code=status.WS_1008_POLICY_VIOLATION)
             return
         
-        # Get user
         from sqlalchemy import select
         result = await db.execute(select(User).where(User.username == username))
         user = result.scalar_one_or_none()
@@ -58,90 +57,125 @@ async def websocket_chat(websocket: WebSocket, db: AsyncSession = Depends(get_db
     await websocket.accept()
     logger.info(f"WebSocket accepted for user: {username}")
     
+    # Track the current background processing task to allow cancellation
+    current_task: asyncio.Task = None
+
+    async def process_chat_message(ws_message: WSChatMessage):
+        session_id = ws_message.session_id
+        logger.info(f"Processing message (TTS: {ws_message.use_tts}) for session {session_id}: {ws_message.content[:50]}...")
+        
+        try:
+            # 1. Fetch history and save user message
+            history = []
+            if session_id:
+                # Need a new session for background task if db is not thread safe, 
+                # but FastAPI Depends(get_db) gives us a session. 
+                # Note: We are in the same async loop, so it's fine.
+                history = await ChatHistoryService.get_history(db, user.id, session_id)
+                await ChatHistoryService.save_message(db, user.id, session_id, "user", ws_message.content)
+            
+            full_reply = ""
+            tts_tasks = []
+            sentence_buffer = ""
+            punctuations = {"。", "！", "？", ".", "!", "?", "\n"}
+
+            async def process_tts(text_chunk):
+                try:
+                    async for audio_bytes in tts_service.synthesize_stream(text_chunk, user.voice_id):
+                        if audio_bytes:
+                            encoded_audio = base64.b64encode(audio_bytes).decode("utf-8")
+                            audio_resp = WSAudioChunk(data=encoded_audio)
+                            await websocket.send_text(audio_resp.model_dump_json())
+                except asyncio.CancelledError:
+                    logger.info(f"TTS synthesis cancelled for text: {text_chunk[:10]}...")
+                    raise
+                except Exception as e:
+                    logger.error(f"Error in background TTS synthesis: {e}")
+
+            # Stream LLM response
+            logger.info("Starting LLM stream...")
+            async for chunk in llm_service.ask_stream(ws_message.content, history=history):
+                full_reply += chunk
+                # Send text chunk
+                resp = WSChatChunk(content=chunk, is_final=False)
+                await websocket.send_text(resp.model_dump_json())
+                
+                if ws_message.use_tts:
+                    sentence_buffer += chunk
+                    if any(p in chunk for p in punctuations) or len(sentence_buffer) > 30:
+                        if sentence_buffer.strip():
+                            text_to_synthesize = sentence_buffer
+                            sentence_buffer = ""
+                            tts_tasks.append(asyncio.create_task(process_tts(text_to_synthesize)))
+            
+            if ws_message.use_tts and sentence_buffer.strip():
+                tts_tasks.append(asyncio.create_task(process_tts(sentence_buffer)))
+            
+            if tts_tasks:
+                await asyncio.gather(*tts_tasks)
+
+            # Save assistant reply
+            if session_id:
+                await ChatHistoryService.save_message(db, user.id, session_id, "assistant", full_reply)
+            
+            # Send final chunk
+            final_resp = WSChatChunk(content="", is_final=True)
+            await websocket.send_text(final_resp.model_dump_json())
+            logger.info(f"Full reply sent and saved for session {session_id}")
+            
+        except asyncio.CancelledError:
+            logger.warning(f"Processing task for session {session_id} was cancelled.")
+            # Clean up pending TTS tasks
+            for t in tts_tasks:
+                if not t.done():
+                    t.cancel()
+            # Send a final chunk to signal end even if cancelled
+            try:
+                final_resp = WSChatChunk(content="", is_final=True)
+                await websocket.send_text(final_resp.model_dump_json())
+            except:
+                pass
+            raise
+        except Exception as e:
+            logger.error(f"Error processing WS message: {e}")
+            try:
+                await websocket.send_text(json.dumps({"type": "error", "message": str(e)}))
+            except:
+                pass
+
     try:
         while True:
             data = await websocket.receive_text()
             message_data = json.loads(data)
-            logger.debug(f"Received WS message: {message_data}")
+            msg_type = message_data.get("type")
             
-            # Validate using schema
-            ws_message = WSChatMessage(**message_data)
+            if msg_type == "message":
+                # Cancel existing task if any
+                if current_task and not current_task.done():
+                    current_task.cancel()
+                    logger.info("Cancelled previous processing task to start new one.")
+                
+                ws_message = WSChatMessage(**message_data)
+                current_task = asyncio.create_task(process_chat_message(ws_message))
+                
+            elif msg_type == "control":
+                from backendApp.schemas.chat import WSCtrlMessage
+                ctrl_msg = WSCtrlMessage(**message_data)
+                if ctrl_msg.command == "stop":
+                    if current_task and not current_task.done():
+                        current_task.cancel()
+                        logger.info("Stop command received: Cancelled current processing task.")
+                    else:
+                        logger.info("Stop command received but no task was running.")
             
-            if ws_message.content:
-                session_id = ws_message.session_id
-                logger.info(f"Processing message for session {session_id}: {ws_message.content[:50]}...")
-                
-                # 1. Fetch history (User isolation)
-                history = []
-                if session_id:
-                    history = await ChatHistoryService.get_history(db, user.id, session_id)
-                    # 2. Save user message
-                    await ChatHistoryService.save_message(db, user.id, session_id, "user", ws_message.content)
-                
-                full_reply = ""
-                
-                async def process_tts(text_chunk):
-                    logger.debug(f"Starting TTS for chunk: {text_chunk}")
-                    count = 0
-                    async for audio_bytes in tts_service.synthesize_stream(text_chunk, user.voice_id):
-                        if audio_bytes:
-                            count += 1
-                            encoded_audio = base64.b64encode(audio_bytes).decode("utf-8")
-                            audio_resp = WSAudioChunk(data=encoded_audio)
-                            try:
-                                await websocket.send_text(audio_resp.model_dump_json())
-                                logger.debug(f"Sent audio_chunk {count} ({len(audio_bytes)} bytes) for text: {text_chunk[:20]}...")
-                            except Exception as e:
-                                logger.error(f"Error sending audio chunk: {e}")
-                                break
-                    logger.info(f"TTS complete for chunk: {text_chunk[:20]}... Total chunks sent: {count}")
-
-                # Stream LLM response
-                tts_tasks = []
-                sentence_buffer = ""
-                punctuations = {"。", "！", "？", ".", "!", "?", "\n"}
-                
-                logger.info(f"Starting LLM stream (TTS: {ws_message.use_tts})...")
-                async for chunk in llm_service.ask_stream(ws_message.content, history=history):
-                    full_reply += chunk
-                    # Send text chunk to client immediately for "typing" effect
-                    resp = WSChatChunk(content=chunk, is_final=False)
-                    await websocket.send_text(resp.model_dump_json())
-                    
-                    # Only buffer and trigger TTS if enabled
-                    if ws_message.use_tts:
-                        sentence_buffer += chunk
-                        # If we hit a punctuation or buffer is long enough, trigger TTS
-                        if any(p in chunk for p in punctuations) or len(sentence_buffer) > 30:
-                            if sentence_buffer.strip():
-                                text_to_synthesize = sentence_buffer
-                                sentence_buffer = ""
-                                logger.info(f"Triggering TTS for sentence: {text_to_synthesize}")
-                                tts_tasks.append(asyncio.create_task(process_tts(text_to_synthesize)))
-                
-                # Synthesize any remaining text if TTS enabled
-                if ws_message.use_tts and sentence_buffer.strip():
-                    logger.info(f"Triggering TTS for final sentence: {sentence_buffer}")
-                    tts_tasks.append(asyncio.create_task(process_tts(sentence_buffer)))
-                
-                # Wait for all TTS tasks to finish before sending final chunk
-                if tts_tasks:
-                    logger.info(f"Waiting for {len(tts_tasks)} TTS tasks to complete...")
-                    await asyncio.gather(*tts_tasks)
-
-                # 3. Save assistant reply
-                if session_id:
-                    await ChatHistoryService.save_message(db, user.id, session_id, "assistant", full_reply)
-                
-                # Send final chunk
-                final_resp = WSChatChunk(content="", is_final=True)
-                await websocket.send_text(final_resp.model_dump_json())
-                logger.info(f"Full reply sent for session {session_id}")
-                
     except WebSocketDisconnect:
-        pass
+        logger.info("WebSocket disconnected")
+        if current_task and not current_task.done():
+            current_task.cancel()
     except Exception as e:
-        print(f"WebSocket Error: {e}")
+        logger.error(f"WebSocket Loop Error: {e}")
+        if current_task and not current_task.done():
+            current_task.cancel()
         try:
             await websocket.close()
         except:
