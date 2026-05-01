@@ -101,26 +101,26 @@ async def websocket_chat(websocket: WebSocket, db: AsyncSession = Depends(get_db
                 sentence_buffer = ""
                 punctuations = {"。", "！", "？", ".", "!", "?", "\n"}
                 
-                logger.info("Starting LLM stream...")
+                logger.info(f"Starting LLM stream (TTS: {ws_message.use_tts})...")
                 async for chunk in llm_service.ask_stream(ws_message.content, history=history):
                     full_reply += chunk
                     # Send text chunk to client immediately for "typing" effect
                     resp = WSChatChunk(content=chunk, is_final=False)
                     await websocket.send_text(resp.model_dump_json())
                     
-                    # Buffer for TTS
-                    sentence_buffer += chunk
-                    
-                    # If we hit a punctuation or buffer is long enough, trigger TTS
-                    if any(p in chunk for p in punctuations) or len(sentence_buffer) > 30:
-                        if sentence_buffer.strip():
-                            text_to_synthesize = sentence_buffer
-                            sentence_buffer = ""
-                            logger.info(f"Triggering TTS for sentence: {text_to_synthesize}")
-                            tts_tasks.append(asyncio.create_task(process_tts(text_to_synthesize)))
+                    # Only buffer and trigger TTS if enabled
+                    if ws_message.use_tts:
+                        sentence_buffer += chunk
+                        # If we hit a punctuation or buffer is long enough, trigger TTS
+                        if any(p in chunk for p in punctuations) or len(sentence_buffer) > 30:
+                            if sentence_buffer.strip():
+                                text_to_synthesize = sentence_buffer
+                                sentence_buffer = ""
+                                logger.info(f"Triggering TTS for sentence: {text_to_synthesize}")
+                                tts_tasks.append(asyncio.create_task(process_tts(text_to_synthesize)))
                 
-                # Synthesize any remaining text
-                if sentence_buffer.strip():
+                # Synthesize any remaining text if TTS enabled
+                if ws_message.use_tts and sentence_buffer.strip():
                     logger.info(f"Triggering TTS for final sentence: {sentence_buffer}")
                     tts_tasks.append(asyncio.create_task(process_tts(sentence_buffer)))
                 

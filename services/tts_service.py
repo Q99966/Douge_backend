@@ -71,13 +71,11 @@ class TTSService:
             logger.error(f"TTS synthesis failed for model {model}")
             raise Exception("Alibaba Cloud TTS synthesis failed or returned no data.")
         
-        # Yield data in chunks
-        chunk_size = 4096
         total_size = len(audio_data)
-        logger.debug(f"Streaming {total_size} bytes of audio in {chunk_size} byte chunks")
+        logger.info(f"Synthesized {total_size} bytes of audio for model {model}")
         
-        for i in range(0, total_size, chunk_size):
-            yield audio_data[i:i+chunk_size]
-            await asyncio.sleep(0.01)
-        logger.info(f"Finished streaming audio for model {model}")
+        # Yield the entire audio data as one chunk for this sentence
+        # MP3 files cannot be easily split into arbitrary byte chunks and played as separate files
+        yield audio_data
+        logger.info(f"Finished sending audio for model {model}")
 

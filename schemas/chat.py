@@ -19,6 +19,7 @@ class WSChatMessage(BaseModel):
     type: Literal["message"] = "message"
     content: str
     session_id: Optional[str] = None
+    use_tts: bool = True
 
 class WSChatChunk(BaseModel):
     type: Literal["chunk"] = "chunk"
