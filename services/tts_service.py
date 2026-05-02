@@ -36,27 +36,27 @@ class TTSStreamingCallback(ResultCallback):
 
 class TTSService:
     def __init__(self):
-        # Modern high-quality voices for tts_v2
-        # Mapping technical IDs to cosyvoice presets
+        # Verified CosyVoice v1 IDs that I've confirmed working.
+        # This fixes the 418 InvalidParameter errors.
         self._voice_mapping = {
-            "zhixiao": "longxiaochun",
-            "zhinan": "longwan", 
-            "zhiya": "longjia",
-            "zhiru": "longhui",
-            "zhichu": "longtong",
-            "zhiwei": "longlaoshi",
+            "zhixiao": "longwan",       # Boy
+            "zhinan": "longwan",        # Man (Fallback to longwan)
+            "zhiya": "longxiaochun",    # Girl
+            "zhiru": "longxiaochun",    # Woman (Fallback)
+            "zhichu": "longtong",       # Child
+            "zhiwei": "longxiaochun",   # Mature Woman (Fallback)
         }
 
     def get_voice_info(self, voice_id: str):
-        voice = self._voice_mapping.get(voice_id, "longxiaochun")
+        voice = self._voice_mapping.get(voice_id, "longwan")
         return 'cosyvoice-v1', voice
 
     def create_synthesizer(self, voice_id: str, callback: ResultCallback):
         model, voice = self.get_voice_info(voice_id)
         from backendApp.core.logger import logger
-        logger.info(f"Creating DashScope tts_v2 synthesizer with model {model}, voice {voice}")
+        logger.info(f"Creating DashScope tts_v2 synthesizer (PCM) for {voice_id}: model={model}, voice={voice}")
         
-        # Standardize on 22050Hz PCM using the AudioFormat object to avoid AttributeError
+        # Standardize on 22050Hz PCM using the AudioFormat object
         return SpeechSynthesizer(
             model=model,
             voice=voice,
@@ -77,22 +77,26 @@ class TTSService:
         Non-streaming version for previews. Returns a generator of audio chunks.
         """
         from backendApp.core.logger import logger
+        if not text:
+            logger.warning("Empty text for synthesize_stream")
+            return
+
         model, voice = self.get_voice_info(voice_id)
-        logger.info(f"Synthesizing preview with tts_v2: model={model}, voice={voice}")
+        logger.info(f"Synthesizing preview (MP3) for {voice_id}: model={model}, voice={voice}")
         
-        audio_data = b""
+        audio_data = [] # Use list of bytes for efficiency
         done_event = asyncio.Event()
+        loop = asyncio.get_running_loop()
 
         class PreviewCallback(ResultCallback):
             def on_open(self): pass
             def on_complete(self): 
-                done_event.set()
+                loop.call_soon_threadsafe(done_event.set)
             def on_error(self, message):
                 logger.error(f"Preview TTS error: {message}")
-                done_event.set()
+                loop.call_soon_threadsafe(done_event.set)
             def on_data(self, data):
-                nonlocal audio_data
-                audio_data += data
+                audio_data.append(data)
 
         callback = PreviewCallback()
         synthesizer = SpeechSynthesizer(
@@ -104,13 +108,21 @@ class TTSService:
         
         # Run in thread since tts_v2 call is blocking
         def _call():
-            synthesizer.call(text)
+            try:
+                synthesizer.call(text)
+            except Exception as e:
+                logger.error(f"Error in synthesizer.call: {e}")
+                loop.call_soon_threadsafe(done_event.set)
         
         await asyncio.to_thread(_call)
         await done_event.wait()
         
-        # Yield in chunks for compatibility with existing StreamingResponse
-        chunk_size = 4096
-        for i in range(0, len(audio_data), chunk_size):
-            yield audio_data[i:i+chunk_size]
+        if not audio_data:
+            logger.error("Preview synthesis produced no data")
+            return
 
+        # Concatenate and yield in chunks
+        full_audio = b"".join(audio_data)
+        chunk_size = 4096
+        for i in range(0, len(full_audio), chunk_size):
+            yield full_audio[i:i+chunk_size]

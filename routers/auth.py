@@ -25,7 +25,7 @@ async def register_user(user_in: UserCreate, db: AsyncSession = Depends(get_db))
     new_user = User(
         username=user_in.username,
         password_hash=get_password_hash(user_in.password),
-        voice_id="zhixia" # Default voice
+        voice_id="zhixiao" # Default voice
     )
     db.add(new_user)
     await db.commit()
