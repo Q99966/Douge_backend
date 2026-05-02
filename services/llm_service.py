@@ -20,12 +20,25 @@ class LLMService:
         text = re.sub(r'[\U00010000-\U0010ffff]', '', text)
         return text.strip()
 
-    async def ask_stream(self, prompt: str, history: list = None):
+    async def ask_stream(self, prompt: str, history: list = None, use_tts: bool = True):
         try:
-            logger.info(f"LLM requesting stream with model {self.model} for prompt: {prompt[:30]}...")
-            messages = [
-                {"role": "system", "content": "你是一个友好的AI助手豆哥。请用简洁、亲切的语言回答用户。严禁使用Emoji表情。"}
-            ]
+            logger.info(f"LLM requesting stream (TTS: {use_tts}) with model {self.model}")
+            
+            if use_tts:
+                # Prompt for Voice Mode: Plain text, natural, modal particles
+                system_content = (
+                    "你是一个亲切、阳光的AI助手豆哥。你的声音将被转换成语音，请用极其自然、口语化的语气回答。"
+                    "多使用'呢'、'哦'、'呀'等语气词。在需要停顿的地方使用'...'。重要的词用叹号强调。"
+                    "严禁使用Emoji表情，严禁输出任何Markdown标记（如加粗、代码块、标题等），保持纯文本输出。"
+                )
+            else:
+                # Prompt for Text Mode: Structured, Markdown, emojis allowed
+                system_content = (
+                    "你是一个全能、专业的AI助手豆哥。请提供结构清晰、易于阅读的回答。"
+                    "你可以使用 Markdown 格式（如标题、加粗、列表、代码块）来组织内容。可以适当使用 Emoji 增加亲和力。"
+                )
+
+            messages = [{"role": "system", "content": system_content}]
             
             # Add history if available
             if history:

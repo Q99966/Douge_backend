@@ -18,4 +18,12 @@ async def root():
 
 if __name__ == "__main__":
     import uvicorn
-    uvicorn.run("backendApp.main:app", host="0.0.0.0", port=8000, reload=True)
+    
+    # Back to single-worker for Windows compatibility (Fixes WinError 10022)
+    # FastAPI handles concurrency via async/await even in a single worker.
+    uvicorn.run(
+        "backendApp.main:app", 
+        host="0.0.0.0", 
+        port=8000, 
+        reload=True
+    )

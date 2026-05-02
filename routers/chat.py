@@ -64,57 +64,90 @@ async def websocket_chat(websocket: WebSocket, db: AsyncSession = Depends(get_db
         session_id = ws_message.session_id
         logger.info(f"Processing message (TTS: {ws_message.use_tts}) for session {session_id}: {ws_message.content[:50]}...")
         
+        audio_sender_task = None
+        synthesizer = None
+        
         try:
             # 1. Fetch history and save user message
             history = []
             if session_id:
-                # Need a new session for background task if db is not thread safe, 
-                # but FastAPI Depends(get_db) gives us a session. 
-                # Note: We are in the same async loop, so it's fine.
                 history = await ChatHistoryService.get_history(db, user.id, session_id)
                 await ChatHistoryService.save_message(db, user.id, session_id, "user", ws_message.content)
             
             full_reply = ""
-            tts_tasks = []
-            sentence_buffer = ""
-            punctuations = {"。", "！", "？", ".", "!", "?", "\n"}
+            
+            # Streaming TTS setup
+            if ws_message.use_tts:
+                audio_queue, callback = await tts_service.stream_speech()
+                # Deferred initialization: create synthesizer on first chunk
+                synthesizer = None
+                
+                # Task to consume PCM chunks and send to WS
+                async def send_audio_chunks():
+                    chunk_count = 0
+                    try:
+                        # Signal start of audio stream
+                        await websocket.send_text(json.dumps({"type": "audio_status", "status": "start"}))
 
-            async def process_tts(text_chunk):
-                try:
-                    async for audio_bytes in tts_service.synthesize_stream(text_chunk, user.voice_id):
-                        if audio_bytes:
-                            encoded_audio = base64.b64encode(audio_bytes).decode("utf-8")
-                            audio_resp = WSAudioChunk(data=encoded_audio)
-                            await websocket.send_text(audio_resp.model_dump_json())
-                except asyncio.CancelledError:
-                    logger.info(f"TTS synthesis cancelled for text: {text_chunk[:10]}...")
-                    raise
-                except Exception as e:
-                    logger.error(f"Error in background TTS synthesis: {e}")
+                        while True:
+                            pcm_data = await audio_queue.get()
+                            if pcm_data is None: break
+                            chunk_count += 1
+                            encoded = base64.b64encode(pcm_data).decode("utf-8")
+                            resp = {"type": "audio_chunk", "data": encoded, "format": "pcm"}
+                            await websocket.send_text(json.dumps(resp))
 
-            # Stream LLM response
+                        # Signal end of audio stream
+                        await websocket.send_text(json.dumps({"type": "audio_status", "status": "end"}))
+                    except Exception as e:
+                        logger.error(f"Error in audio_sender_task: {e}")
+                    logger.info(f"Finished sending {chunk_count} PCM chunks")
+
+
+                audio_sender_task = asyncio.create_task(send_audio_chunks())
+
+            # 2. Stream LLM response
             logger.info("Starting LLM stream...")
-            async for chunk in llm_service.ask_stream(ws_message.content, history=history):
+            tts_buffer = ""
+            async for chunk in llm_service.ask_stream(ws_message.content, history=history, use_tts=ws_message.use_tts):
                 full_reply += chunk
-                # Send text chunk
+                # Send text chunk to UI
                 resp = WSChatChunk(content=chunk, is_final=False)
                 await websocket.send_text(resp.model_dump_json())
                 
+                # Feed to TTS with small buffer to avoid connection flapping
                 if ws_message.use_tts:
-                    sentence_buffer += chunk
-                    if any(p in chunk for p in punctuations) or len(sentence_buffer) > 30:
-                        if sentence_buffer.strip():
-                            text_to_synthesize = sentence_buffer
-                            sentence_buffer = ""
-                            tts_tasks.append(asyncio.create_task(process_tts(text_to_synthesize)))
+                    if not synthesizer:
+                        synthesizer = tts_service.create_synthesizer(user.voice_id, callback)
+                    
+                    tts_buffer += chunk
+                    # Feed every 5 chars or on punctuation
+                    if len(tts_buffer) >= 5 or any(p in chunk for p in ["。", "！", "？", ".", "!", "?", "\n"]):
+                        try:
+                            synthesizer.streaming_call(tts_buffer)
+                            tts_buffer = ""
+                        except Exception as e:
+                            logger.error(f"Error feeding token to TTS: {e}")
             
-            if ws_message.use_tts and sentence_buffer.strip():
-                tts_tasks.append(asyncio.create_task(process_tts(sentence_buffer)))
-            
-            if tts_tasks:
-                await asyncio.gather(*tts_tasks)
+            # Signal end of text to TTS
+            if ws_message.use_tts:
+                if tts_buffer:
+                    try:
+                        if not synthesizer:
+                            synthesizer = tts_service.create_synthesizer(user.voice_id, callback)
+                        synthesizer.streaming_call(tts_buffer)
+                    except: pass
+                
+                if synthesizer:
+                    try:
+                        synthesizer.streaming_complete()
+                    except Exception as e:
+                        logger.error(f"Error signaling TTS complete: {e}")
+                
+                if audio_sender_task:
+                    await audio_sender_task
 
-            # Save assistant reply
+            # 3. Save assistant reply
             if session_id:
                 await ChatHistoryService.save_message(db, user.id, session_id, "assistant", full_reply)
             
@@ -125,16 +158,14 @@ async def websocket_chat(websocket: WebSocket, db: AsyncSession = Depends(get_db
             
         except asyncio.CancelledError:
             logger.warning(f"Processing task for session {session_id} was cancelled.")
-            # Clean up pending TTS tasks
-            for t in tts_tasks:
-                if not t.done():
-                    t.cancel()
-            # Send a final chunk to signal end even if cancelled
+            # Send a final chunk to signal end
             try:
                 final_resp = WSChatChunk(content="", is_final=True)
                 await websocket.send_text(final_resp.model_dump_json())
             except:
                 pass
+            if audio_sender_task and not audio_sender_task.done():
+                audio_sender_task.cancel()
             raise
         except Exception as e:
             logger.error(f"Error processing WS message: {e}")

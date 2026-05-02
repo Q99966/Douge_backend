@@ -1,81 +1,116 @@
 import asyncio
 import dashscope
-from dashscope.audio.tts import SpeechSynthesizer
+from dashscope.audio.tts_v2 import SpeechSynthesizer, ResultCallback, AudioFormat
 from backendApp.core.config import settings
-from backendApp.core.logger import logger
+import base64
 
 dashscope.api_key = settings.DASHSCOPE_API_KEY
 
+class TTSStreamingCallback(ResultCallback):
+    def __init__(self, queue: asyncio.Queue):
+        self._queue = queue
+        # Capture the main event loop to use in callbacks from background threads
+        try:
+            self._loop = asyncio.get_running_loop()
+        except RuntimeError:
+            self._loop = asyncio.get_event_loop()
+
+    def on_open(self):
+        from backendApp.core.logger import logger
+        logger.debug("TTS v2 stream connection opened")
+
+    def on_complete(self):
+        from backendApp.core.logger import logger
+        logger.debug("TTS v2 stream synthesis complete")
+        # Put None to signal the end of the audio stream
+        self._loop.call_soon_threadsafe(self._queue.put_nowait, None)
+
+    def on_data(self, data: bytes):
+        # Put raw PCM bytes into the queue safely from background thread
+        self._loop.call_soon_threadsafe(self._queue.put_nowait, data)
+
+    def on_error(self, message: str):
+        from backendApp.core.logger import logger
+        logger.error(f"TTS v2 stream error: {message}")
+        self._loop.call_soon_threadsafe(self._queue.put_nowait, None)
+
 class TTSService:
     def __init__(self):
-        self.default_voice = "sambert-zhixia-v1"
-
-    def get_model_name(self, voice_id: str) -> str:
-        logger.debug(f"Selecting model for voice_id: {voice_id}")
-        
-        # Mapping for human-readable or legacy IDs
-        voice_mapping = {
-            "阳光-知详": "zhixiao",
-            "暖男-知楠": "zhinan",
-            "甜美-知雅": "zhiya",
-            "zhixia": "zhixiao"
+        # Modern high-quality voices for tts_v2
+        # Mapping technical IDs to cosyvoice presets
+        self._voice_mapping = {
+            "zhixiao": "longxiaochun",
+            "zhinan": "longwan", 
+            "zhiya": "longjia",
+            "zhiru": "longhui",
+            "zhichu": "longtong",
+            "zhiwei": "longlaoshi",
         }
+
+    def get_voice_info(self, voice_id: str):
+        voice = self._voice_mapping.get(voice_id, "longxiaochun")
+        return 'cosyvoice-v1', voice
+
+    def create_synthesizer(self, voice_id: str, callback: ResultCallback):
+        model, voice = self.get_voice_info(voice_id)
+        from backendApp.core.logger import logger
+        logger.info(f"Creating DashScope tts_v2 synthesizer with model {model}, voice {voice}")
         
-        target_id = voice_mapping.get(voice_id, voice_id)
-        
-        if not target_id:
-            model = "sambert-zhixiao-v1"
-        elif not target_id.startswith("sambert-") and not target_id.startswith("cosyvoice-"):
-            model = f"sambert-{target_id}-v1"
-        else:
-            model = target_id
-            
-        logger.debug(f"Model selected: {model}")
-        return model
+        # Standardize on 22050Hz PCM using the AudioFormat object to avoid AttributeError
+        return SpeechSynthesizer(
+            model=model,
+            voice=voice,
+            format=AudioFormat.PCM_22050HZ_MONO_16BIT,
+            callback=callback
+        )
+
+    async def stream_speech(self):
+        """
+        Helper to setup the audio queue and callback.
+        """
+        audio_queue = asyncio.Queue()
+        callback = TTSStreamingCallback(audio_queue)
+        return audio_queue, callback
 
     async def synthesize_stream(self, text: str, voice_id: str = None):
-        """合成并返回 MP3 块流"""
+        """
+        Non-streaming version for previews. Returns a generator of audio chunks.
+        """
         from backendApp.core.logger import logger
-        if not text or not text.strip():
-            logger.warning("Empty text provided for synthesis")
-            return
-            
-        model = self.get_model_name(voice_id)
-        logger.info(f"Starting TTS synthesis with model {model} for text: {text[:20]}...")
+        model, voice = self.get_voice_info(voice_id)
+        logger.info(f"Synthesizing preview with tts_v2: model={model}, voice={voice}")
         
-        def _start_tts():
-            from backendApp.core.logger import logger
-            try:
-                result = SpeechSynthesizer.call(
-                    model=model,
-                    text=text,
-                    sample_rate=16000,
-                    format='mp3'
-                )
-                if result.get_audio_data() is not None:
-                    logger.debug(f"Synthesis successful, received {len(result.get_audio_data())} bytes")
-                    return result.get_audio_data()
-                else:
-                    # DashScope result objects sometimes have status_code and message
-                    error_msg = f"DashScope Error: status_code={getattr(result, 'status_code', 'N/A')}, message={getattr(result, 'message', 'No message available')}"
-                    logger.error(error_msg)
-                    return None
-            except Exception as e:
-                logger.exception(f"Unexpected exception in DashScope SDK: {e}")
-                return None
+        audio_data = b""
+        done_event = asyncio.Event()
 
-        # Run the TTS call in a separate thread so it doesn't block the event loop
-        audio_data = await asyncio.to_thread(_start_tts)
+        class PreviewCallback(ResultCallback):
+            def on_open(self): pass
+            def on_complete(self): 
+                done_event.set()
+            def on_error(self, message):
+                logger.error(f"Preview TTS error: {message}")
+                done_event.set()
+            def on_data(self, data):
+                nonlocal audio_data
+                audio_data += data
+
+        callback = PreviewCallback()
+        synthesizer = SpeechSynthesizer(
+            model=model, 
+            voice=voice, 
+            format=AudioFormat.MP3_22050HZ_MONO_256KBPS,
+            callback=callback
+        )
         
-        if audio_data is None:
-            logger.error(f"TTS synthesis failed for model {model}")
-            raise Exception("Alibaba Cloud TTS synthesis failed or returned no data.")
+        # Run in thread since tts_v2 call is blocking
+        def _call():
+            synthesizer.call(text)
         
-        total_size = len(audio_data)
-        logger.info(f"Synthesized {total_size} bytes of audio for model {model}")
+        await asyncio.to_thread(_call)
+        await done_event.wait()
         
-        # Yield the entire audio data as one chunk for this sentence
-        # MP3 files cannot be easily split into arbitrary byte chunks and played as separate files
-        yield audio_data
-        logger.info(f"Finished sending audio for model {model}")
+        # Yield in chunks for compatibility with existing StreamingResponse
+        chunk_size = 4096
+        for i in range(0, len(audio_data), chunk_size):
+            yield audio_data[i:i+chunk_size]
 
