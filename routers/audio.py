@@ -63,9 +63,9 @@ async def transcribe_audio(
         if os.path.exists(tmp_path):
             os.remove(tmp_path)
 
-    if text:
-        # Save to chat history
-        await ChatHistoryService.save_message(db, current_user.id, session_id, "user", text)
+    # Note: We NO LONGER save the message to chat history here.
+    # The mobile app will receive this text and send it via the chat WebSocket/HTTP endpoint,
+    # which is responsible for saving the message to ensure consistent processing (TTS, RAG, etc.).
         
     return {"text": text, "session_id": session_id}
 

@@ -51,7 +51,7 @@ class LLMService:
                 model=self.model,
                 messages=messages,
                 stream=True,
-                max_tokens=512
+                max_tokens=4096
             )
             
             buffer = ""
