@@ -13,3 +13,7 @@ python-jose[cryptography]
 python-multipart
 dashscope
 certifi
+pgvector
+langchain-text-splitters
+python-pptx
+pdfplumber

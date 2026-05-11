@@ -5,6 +5,8 @@ from typing import Optional, List, Literal
 class ChatRequest(BaseModel):
     message: str
     session_id: Optional[str] = None
+    use_rag: bool = False
+    course_filter: Optional[str] = None
 
 class ChatResponse(BaseModel):
     reply: str
@@ -20,6 +22,8 @@ class WSChatMessage(BaseModel):
     content: str
     session_id: Optional[str] = None
     use_tts: bool = Field(default=True, validation_alias=AliasChoices('use_tts', 'useTTS'))
+    use_rag: bool = Field(default=False, validation_alias=AliasChoices('use_rag', 'useRAG'))
+    course_filter: Optional[str] = Field(default=None, validation_alias=AliasChoices('course_filter', 'courseFilter'))
 class WSChatChunk(BaseModel):
     type: Literal["chunk"] = "chunk"
     content: str

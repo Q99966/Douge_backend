@@ -8,6 +8,7 @@ from backendApp.core.database import get_db, async_session
 from backendApp.services.llm_service import LLMService
 from backendApp.services.tts_service import TTSService
 from backendApp.services.chat_history_service import ChatHistoryService
+from backendApp.services.rag_service import RAGService
 from backendApp.schemas.chat import ChatRequest, ChatResponse, WSChatMessage, WSChatChunk, WSAudioChunk, SessionInfo, SessionMessage
 from backendApp.core.auth import get_current_user
 from backendApp.models.user import User
@@ -19,6 +20,7 @@ from backendApp.core.logger import logger
 router = APIRouter()
 llm_service = LLMService()
 tts_service = TTSService()
+rag_service = RAGService()
 
 async def get_token_from_ws(websocket: WebSocket):
     token = websocket.query_params.get("token")
@@ -74,6 +76,21 @@ async def websocket_chat(websocket: WebSocket, db: AsyncSession = Depends(get_db
                 history = await ChatHistoryService.get_history(db, user.id, session_id)
                 await ChatHistoryService.save_message(db, user.id, session_id, "user", ws_message.content)
             
+            # RAG Context Retrieval
+            llm_input_text = ws_message.content
+            if ws_message.use_rag:
+                logger.info(f"RAG Mode enabled. Filter: {ws_message.course_filter}")
+                chunks = await rag_service.retrieve_relevant_chunks(
+                    db, 
+                    ws_message.content, 
+                    course_filter=ws_message.course_filter
+                )
+                if chunks:
+                    logger.info(f"Retrieved {len(chunks)} relevant chunks.")
+                    llm_input_text = rag_service.build_rag_prompt(ws_message.content, chunks)
+                else:
+                    logger.info("No relevant chunks found in knowledge base.")
+
             full_reply = ""
             
             # Streaming TTS setup
@@ -109,7 +126,7 @@ async def websocket_chat(websocket: WebSocket, db: AsyncSession = Depends(get_db
             # 2. Stream LLM response
             logger.info("Starting LLM stream...")
             tts_buffer = ""
-            async for chunk in llm_service.ask_stream(ws_message.content, history=history, use_tts=ws_message.use_tts):
+            async for chunk in llm_service.ask_stream(llm_input_text, history=history, use_tts=ws_message.use_tts):
                 full_reply += chunk
                 # Send text chunk to UI
                 resp = WSChatChunk(content=chunk, is_final=False)
@@ -158,6 +175,13 @@ async def websocket_chat(websocket: WebSocket, db: AsyncSession = Depends(get_db
             
         except asyncio.CancelledError:
             logger.warning(f"Processing task for session {session_id} was cancelled.")
+            # Save partial reply if not empty
+            if session_id and full_reply:
+                try:
+                    await ChatHistoryService.save_message(db, user.id, session_id, "assistant", full_reply + " [已打断]")
+                except Exception as e:
+                    logger.error(f"Failed to save partial reply: {e}")
+            
             # Send a final chunk to signal end
             try:
                 final_resp = WSChatChunk(content="", is_final=True)
@@ -220,6 +244,17 @@ async def http_chat(
 ):
     session_id = request.session_id
     
+    # RAG Context Retrieval
+    llm_input_text = request.message
+    if request.use_rag:
+        chunks = await rag_service.retrieve_relevant_chunks(
+            db, 
+            request.message, 
+            course_filter=request.course_filter
+        )
+        if chunks:
+            llm_input_text = rag_service.build_rag_prompt(request.message, chunks)
+
     # 1. Fetch history (User isolation)
     history = []
     if session_id:
@@ -228,7 +263,7 @@ async def http_chat(
         await ChatHistoryService.save_message(db, current_user.id, session_id, "user", request.message)
     
     full_reply = ""
-    async for chunk in llm_service.ask_stream(request.message, history=history):
+    async for chunk in llm_service.ask_stream(llm_input_text, history=history):
         full_reply += chunk
     
     # 3. Save assistant reply
@@ -256,3 +291,14 @@ async def get_session_messages(
 ):
     """获取指定会话的历史消息"""
     return await ChatHistoryService.get_messages_by_session_id(db, current_user.id, session_id)
+
+@router.get(f"{settings.API_V1_STR}/rag/courses", response_model=List[str])
+async def get_rag_courses(
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user)
+):
+    """获取知识库中所有的课程列表"""
+    from sqlalchemy import select, distinct
+    from backendApp.models.document import DocumentChunk
+    result = await db.execute(select(distinct(DocumentChunk.course_name)))
+    return [row[0] for row in result.all() if row[0]]

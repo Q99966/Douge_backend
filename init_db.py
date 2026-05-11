@@ -3,6 +3,7 @@ from sqlalchemy import select
 from backendApp.core.database import engine, Base, async_session
 from backendApp.models.chat_history import ChatMessage
 from backendApp.models.user import User
+from backendApp.models.document import DocumentChunk
 from backendApp.core.auth import get_password_hash
 
 async def init_db():
@@ -10,6 +11,10 @@ async def init_db():
         # Warning: This will delete existing data. 
         # In production, use migrations (like Alembic).
         # For development, we drop and recreate to apply schema changes.
+        print("Enabling pgvector extension...")
+        from sqlalchemy import text
+        await conn.execute(text("CREATE EXTENSION IF NOT EXISTS vector"))
+        
         print("Dropping and recreating all tables...")
         await conn.run_sync(Base.metadata.drop_all)
         await conn.run_sync(Base.metadata.create_all)
