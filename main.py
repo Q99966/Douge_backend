@@ -24,6 +24,6 @@ if __name__ == "__main__":
     uvicorn.run(
         "backendApp.main:app", 
         host="0.0.0.0", 
-        port=8000, 
+        port=18081, 
         reload=True
     )

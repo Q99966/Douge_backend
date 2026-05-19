@@ -46,3 +46,6 @@ coverage.xml
 
 # Local logs
 *.log
+
+# RAG知识库中的文件
+/data

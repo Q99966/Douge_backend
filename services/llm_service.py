@@ -1,7 +1,11 @@
 import re
+import json
+import asyncio
 from openai import AsyncOpenAI
 from backendApp.core.config import settings
 from backendApp.core.logger import logger
+from backendApp.tools.tools_registry import ToolsRegistry
+from backendApp.core.prompts import PromptManager
 import httpx
 
 class LLMService:
@@ -16,75 +20,150 @@ class LLMService:
     def _clean_text(self, text: str) -> str:
         if not text:
             return ""
-        # Remove emojis and special characters if necessary, keeping it simple for now
+        # Remove emojis and special characters if necessary
         text = re.sub(r'[\U00010000-\U0010ffff]', '', text)
         return text.strip()
 
     async def ask_stream(self, prompt: str, history: list = None, use_tts: bool = True):
+        """
+        Agentic streaming LLM call with support for Function Calling.
+        """
         try:
-            logger.info(f"LLM requesting stream (TTS: {use_tts}) with model {self.model}")
+            logger.info(f"LLM Agent requesting stream (TTS: {use_tts}) with model {self.model}")
             
-            if use_tts:
-                # Prompt for Voice Mode: Plain text, natural, modal particles
-                system_content = (
-                    "你是一个亲切、阳光的AI助手豆哥。你的声音将被转换成语音，请用极其自然、口语化的语气回答。"
-                    "多使用'呢'、'哦'、'呀'等语气词。在需要停顿的地方使用'...'。重要的词用叹号强调。"
-                    "严禁使用Emoji表情，严禁输出任何Markdown标记（如加粗、代码块、标题等），保持纯文本输出。"
-                )
-            else:
-                # Prompt for Text Mode: Structured, Markdown, emojis allowed
-                system_content = (
-                    "你是一个全能、专业的AI助手豆哥。请提供结构清晰、易于阅读的回答。"
-                    "你可以使用 Markdown 格式（如标题、加粗、列表、代码块）来组织内容。可以适当使用 Emoji 增加亲和力。"
-                )
+            # Use centralized PromptManager
+            system_content = PromptManager.get_system_prompt(use_tts=use_tts)
 
             messages = [{"role": "system", "content": system_content}]
-            
-            # Add history if available
             if history:
                 messages.extend(history)
-            
-            # Add current message
             messages.append({"role": "user", "content": prompt})
 
-            response = await self.client.chat.completions.create(
-                model=self.model,
-                messages=messages,
-                stream=True,
-                max_tokens=4096
-            )
-            
-            buffer = ""
-            is_first_chunk = True
-            chunk_count = 0
-            # 定义首句标点，遇到这些符号立即推送，减少首包延迟
-            punctuations = {"，", "。", "！", "？", ",", ".", "!", "?", "\n"}
-            
-            async for chunk in response:
-                if chunk.choices and chunk.choices[0].delta.content:
-                    content = chunk.choices[0].delta.content
-                    buffer += content
-                    chunk_count += 1
+            # Get tool definitions
+            tools = ToolsRegistry.get_tools_schemas()
+
+            # The Agent Loop: Handle potential tool calls
+            while True:
+                response = await self.client.chat.completions.create(
+                    model=self.model,
+                    messages=messages,
+                    stream=True,
+                    max_tokens=2048,
+                    tools=tools,
+                    tool_choice="auto"
+                )
+                
+                full_content = ""
+                tool_calls_accumulator = {} # index -> call info
+                buffer = ""
+                is_first_chunk = True
+                punctuations = {"，", "。", "！", "？", ",", ".", "!", "?", "\n"}
+
+                async for chunk in response:
+                    delta = chunk.choices[0].delta
                     
-                    # 如果是第一句话，或者buffer累积到一定长度，寻找标点进行切割推送
-                    if is_first_chunk:
-                        for char in buffer:
-                            if char in punctuations:
-                                yield buffer
+                    # 1. Handle normal text streaming
+                    if delta.content:
+                        content = delta.content
+                        full_content += content
+                        buffer += content
+                        
+                        # Streaming UI/TTS logic
+                        if is_first_chunk:
+                            for char in buffer:
+                                if char in punctuations:
+                                    yield {"type": "text", "content": buffer}
+                                    buffer = ""
+                                    is_first_chunk = False
+                                    break
+                        else:
+                            if len(buffer) >= 5 or any(p in buffer for p in punctuations):
+                                yield {"type": "text", "content": buffer}
                                 buffer = ""
-                                is_first_chunk = False
-                                break
-                    else:
-                        # 后续内容：每攒够几个字或者遇到标点就推送，保证平滑
-                        if len(buffer) >= 5 or any(p in buffer for p in punctuations):
-                            yield buffer
-                            buffer = ""
-            
-            # 推送剩余内容
-            if buffer:
-                yield buffer
-            logger.info(f"LLM stream complete. Total chunks received: {chunk_count}")
+
+                    # 2. Handle tool call chunks
+                    if delta.tool_calls:
+                        for tc in delta.tool_calls:
+                            idx = tc.index
+                            if idx not in tool_calls_accumulator:
+                                tool_calls_accumulator[idx] = {
+                                    "id": tc.id,
+                                    "name": tc.function.name,
+                                    "arguments": ""
+                                }
+                            if tc.function.arguments:
+                                tool_calls_accumulator[idx]["arguments"] += tc.function.arguments
+
+                # If we were streaming text, push the remaining buffer
+                if buffer:
+                    yield {"type": "text", "content": buffer}
+
+                # 3. Process Tool Calls if any
+                if tool_calls_accumulator:
+                    # Construct assistant message with content and tool calls
+                    assistant_msg = {
+                        "role": "assistant",
+                        "content": full_content if full_content else None,
+                        "tool_calls": []
+                    }
+                    
+                    for idx in sorted(tool_calls_accumulator.keys()):
+                        call = tool_calls_accumulator[idx]
+                        assistant_msg["tool_calls"].append({
+                            "id": call["id"],
+                            "type": "function",
+                            "function": {
+                                "name": call["name"],
+                                "arguments": call["arguments"]
+                            }
+                        })
+                    
+                    messages.append(assistant_msg)
+                    
+                    # Execute tools
+                    for tc_info in assistant_msg["tool_calls"]:
+                        call_id = tc_info["id"]
+                        fn_name = tc_info["function"]["name"]
+                        fn_args = json.loads(tc_info["function"]["arguments"])
+                        
+                        logger.info(f"Agent executing tool: {fn_name} with args: {fn_args}")
+                        
+                        # Signal tool execution start
+                        yield {"type": "tool", "name": fn_name, "status": "calling"}
+                        
+                        # Handle async and sync tools
+                        try:
+                            result = await ToolsRegistry.call_tool(fn_name, fn_args)
+                        except Exception as e:
+                            logger.error(f"Tool execution error: {e}")
+                            result = f"Error: {str(e)}"
+                            yield {"type": "tool", "name": fn_name, "status": "error"}
+                        
+                        # Add tool result to history
+                        messages.append({
+                            "role": "tool",
+                            "tool_call_id": call_id,
+                            "name": fn_name,
+                            "content": result
+                        })
+                    
+                    # Signal tool execution end
+                    yield {"type": "tool", "status": "complete"}
+                    
+                    # Loop back to let the model generate the final answer based on tool results
+                    logger.info("Tool results injected. Looping back for final response...")
+                    continue 
+
+                # If we have content but no tool calls, we are finished with this turn
+                if full_content:
+                    messages.append({"role": "assistant", "content": full_content})
+                    break
+
+                # If no content and no tool calls, break to avoid infinite loop
+                break
+
+            logger.info("Agent generation complete.")
 
         except Exception as e:
-            logger.error(f"LLM Request Error: {e}")
-            yield "对不起，我现在有点忙，请稍后再试。"
+            logger.error(f"LLM Agent Error: {e}")
+            yield {"type": "text", "content": "对不起，我现在有点忙，请稍后再试。"}

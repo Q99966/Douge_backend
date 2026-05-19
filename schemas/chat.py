@@ -29,6 +29,11 @@ class WSChatChunk(BaseModel):
     content: str
     is_final: bool = False
 
+class WSToolStatus(BaseModel):
+    type: Literal["tool_status"] = "tool_status"
+    status: Literal["calling", "complete", "error"]
+    tool_name: Optional[str] = None
+
 class WSAudioChunk(BaseModel):
     type: Literal["audio_chunk"] = "audio_chunk"
     data: str # Base64 encoded audio data

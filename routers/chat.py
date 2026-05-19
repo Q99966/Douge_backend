@@ -9,7 +9,7 @@ from backendApp.services.llm_service import LLMService
 from backendApp.services.tts_service import TTSService
 from backendApp.services.chat_history_service import ChatHistoryService
 from backendApp.services.rag_service import RAGService
-from backendApp.schemas.chat import ChatRequest, ChatResponse, WSChatMessage, WSChatChunk, WSAudioChunk, SessionInfo, SessionMessage
+from backendApp.schemas.chat import ChatRequest, ChatResponse, WSChatMessage, WSChatChunk, WSAudioChunk, SessionInfo, SessionMessage, WSToolStatus
 from backendApp.core.auth import get_current_user
 from backendApp.models.user import User
 from datetime import datetime
@@ -126,25 +126,35 @@ async def websocket_chat(websocket: WebSocket, db: AsyncSession = Depends(get_db
             # 2. Stream LLM response
             logger.info("Starting LLM stream...")
             tts_buffer = ""
-            async for chunk in llm_service.ask_stream(llm_input_text, history=history, use_tts=ws_message.use_tts):
-                full_reply += chunk
-                # Send text chunk to UI
-                resp = WSChatChunk(content=chunk, is_final=False)
-                await websocket.send_text(resp.model_dump_json())
-                
-                # Feed to TTS with small buffer to avoid connection flapping
-                if ws_message.use_tts:
-                    if not synthesizer:
-                        synthesizer = tts_service.create_synthesizer(user.voice_id, callback)
+            async for event in llm_service.ask_stream(llm_input_text, history=history, use_tts=ws_message.use_tts):
+                if event["type"] == "text":
+                    chunk = event["content"]
+                    full_reply += chunk
+                    # Send text chunk to UI
+                    resp = WSChatChunk(content=chunk, is_final=False)
+                    await websocket.send_text(resp.model_dump_json())
                     
-                    tts_buffer += chunk
-                    # Feed every 5 chars or on punctuation
-                    if len(tts_buffer) >= 5 or any(p in chunk for p in ["。", "！", "？", ".", "!", "?", "\n"]):
-                        try:
-                            synthesizer.streaming_call(tts_buffer)
-                            tts_buffer = ""
-                        except Exception as e:
-                            logger.error(f"Error feeding token to TTS: {e}")
+                    # Feed to TTS with small buffer to avoid connection flapping
+                    if ws_message.use_tts:
+                        if not synthesizer:
+                            synthesizer = tts_service.create_synthesizer(user.voice_id, callback)
+                        
+                        tts_buffer += chunk
+                        # Feed every 5 chars or on punctuation
+                        if len(tts_buffer) >= 5 or any(p in chunk for p in ["。", "！", "？", ".", "!", "?", "\n"]):
+                            try:
+                                synthesizer.streaming_call(tts_buffer)
+                                tts_buffer = ""
+                            except Exception as e:
+                                logger.error(f"Error feeding token to TTS: {e}")
+                
+                elif event["type"] == "tool":
+                    # Send tool status to UI
+                    status_msg = WSToolStatus(
+                        status=event["status"],
+                        tool_name=event.get("name")
+                    )
+                    await websocket.send_text(status_msg.model_dump_json())
             
             # Signal end of text to TTS
             if ws_message.use_tts:
@@ -263,8 +273,9 @@ async def http_chat(
         await ChatHistoryService.save_message(db, current_user.id, session_id, "user", request.message)
     
     full_reply = ""
-    async for chunk in llm_service.ask_stream(llm_input_text, history=history):
-        full_reply += chunk
+    async for event in llm_service.ask_stream(llm_input_text, history=history):
+        if event["type"] == "text":
+            full_reply += event["content"]
     
     # 3. Save assistant reply
     if session_id:
